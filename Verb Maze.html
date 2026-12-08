@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Verb Maze</title>
+<meta name="claude:search" content="English grammar maze game. Catch wandering words, carry helping verbs to one corner and action verbs to the other, while two monsters chase you. Keyboard, swipe and on-screen buttons. Similar to Pac-Man with a word-sorting twist.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#f7f6f2;--fg:#222;--wall:#3b3f4a;--floor:#fff;--h:#2f7fd8;--a:#e8832a;--pill:#eee;--muted:#666}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#17181c;--fg:#eee;--wall:#4a4f5e;--floor:#23252b;--h:#5aa2f0;--a:#f0a050;--pill:#33363f;--muted:#aaa}}
+:root[data-theme="dark"]{--bg:#17181c;--fg:#eee;--wall:#4a4f5e;--floor:#23252b;--h:#5aa2f0;--a:#f0a050;--pill:#33363f;--muted:#aaa}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:600px;margin:0 auto;padding:12px;text-align:center}
+h1{font-size:20px;margin:6px 0}
+.bar{display:flex;justify-content:space-between;font-size:14px;margin:6px 0}
+.legend span{font-weight:600}
+canvas{width:100%;aspect-ratio:1;border-radius:12px;display:block;touch-action:none}
+#msg{min-height:24px;margin:8px 0;font-weight:600}
+.pad{display:grid;grid-template-columns:repeat(3,64px);gap:6px;justify-content:center;margin:8px 0}
+.pad button{height:52px;font-size:22px;border:0;border-radius:10px;background:var(--pill);color:var(--fg)}
+.pad button:active{filter:brightness(.85)}
+#again{padding:10px 20px;border:0;border-radius:10px;background:var(--h);color:#fff;font-size:16px;cursor:pointer}
+small{color:var(--muted)}
+</style>
+</head>
+<body>
+<main>
+<h1>Verb Maze</h1>
+<div class="bar legend"><span style="color:var(--h)">Blue corners: HELPING VERBS</span><span style="color:var(--a)">Orange corners: ACTION VERBS</span></div>
+<div class="bar"><div>Score: <b id="score">0</b></div><div>Lives: <b id="lives">3</b></div><div>Bullets: <b id="ammo">5</b></div><div>Left: <b id="left">0</b></div></div>
+<canvas id="c"></canvas>
+<div id="msg"></div>
+<div class="pad">
+<span></span><button data-d="up">▲</button><span></span>
+<button data-d="left">◀</button><button data-d="down">▼</button><button data-d="right">▶</button>
+<button id="fire" style="grid-column:1/4;font-size:16px;font-weight:700">FIRE</button>
+</div>
+<small>Arrow keys / WASD / swipe to move. Space or FIRE to shoot (only while carrying a word). 5 bullets per life.</small><br><br>
+<button id="again">Play again</button>
+</main>
+<script>
+const HELP=["is","am","are","was","were","be","have","has","had","do","does","did","can","could","will","would","shall","should","may","might","must"];
+const ACT=["run","eat","jump","write","read","swim","sing","drive","cook","draw","play","study","open","climb","dance","throw","build","visit"];
+const N=17,PER=8,START={x:7,y:7};
+const cv=document.getElementById("c"),ctx=cv.getContext("2d");
+let grid,verbs,mons,bullets,face,ammo,p,carry,score,lives,left,done,msg,timer,tv,tm,safeUntil;
+const $=id=>document.getElementById(id);
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const shuffle=a=>a.map(v=>[Math.random(),v]).sort((x,y)=>x[0]-y[0]).map(x=>x[1]);
+const ROOMS=[{x:1,y:1,t:"h",words:[]},{x:N-4,y:1,t:"a",words:[]},{x:1,y:N-4,t:"a",words:[]},{x:N-4,y:N-4,t:"h",words:[]}];
+const roomAt=(x,y)=>ROOMS.find(r=>x>=r.x&&x<r.x+3&&y>=r.y&&y<r.y+3);
+const zone=(x,y)=>{const r=roomAt(x,y);return r?r.t:null};
+const verbAt=(x,y)=>verbs.some(v=>v.x==x&&v.y==y);
+const monAt=(x,y)=>mons.some(m=>m.x==x&&m.y==y);
+function free(minDist=0){let t=[];for(let y=0;y<N;y++)for(let x=0;x<N;x++){
+  if(!grid[y][x]&&!zone(x,y)&&!(x==p.x&&y==p.y)&&!verbAt(x,y)&&!monAt(x,y)&&Math.abs(x-p.x)+Math.abs(y-p.y)>=minDist)t.push([x,y])}
+  if(!t.length&&minDist)return free(0);return t[Math.floor(Math.random()*t.length)]}
+const nbrs=(x,y)=>[[1,0],[-1,0],[0,1],[0,-1]].map(([dx,dy])=>[x+dx,y+dy]).filter(([a,b])=>!grid[b][a]);
+
+function start(){
+  clearInterval(timer);
+  grid=Array.from({length:N},()=>Array(N).fill(1));
+  const st=[[1,1]];grid[1][1]=0;
+  while(st.length){
+    const [x,y]=st[st.length-1];
+    const d=shuffle([[2,0],[-2,0],[0,2],[0,-2]]).filter(([dx,dy])=>{const nx=x+dx,ny=y+dy;return nx>0&&ny>0&&nx<N-1&&ny<N-1&&grid[ny][nx]});
+    if(!d.length){st.pop();continue}
+    const [dx,dy]=d[0];grid[y+dy/2][x+dx/2]=0;grid[y+dy][x+dx]=0;st.push([x+dx,y+dy]);
+  }
+  for(let i=0;i<22;i++){const x=1+Math.floor(Math.random()*(N-2)),y=1+Math.floor(Math.random()*(N-2));if((x+y)%2==1)grid[y][x]=0}
+  ROOMS.forEach(r=>{r.words=[];for(let y=r.y;y<r.y+3;y++)for(let x=r.x;x<r.x+3;x++)grid[y][x]=0});
+  p={...START};bullets=[];face=[1,0];ammo=5;verbs=[];mons=[];carry=null;score=0;lives=3;done=false;tv=0;tm=0;safeUntil=0;
+  msg="Catch a word and carry it to the right corner!";
+  shuffle(HELP).slice(0,PER).forEach(w=>{const [x,y]=free();verbs.push({w,t:"h",x,y})});
+  shuffle(ACT).slice(0,PER).forEach(w=>{const [x,y]=free();verbs.push({w,t:"a",x,y})});
+  for(let i=0;i<2;i++){const [x,y]=free(9);mons.push({x,y})}
+  left=PER*2;draw();
+  timer=setInterval(tick,100);
+}
+
+function tick(){
+  if(done)return;
+  tv+=100;tm+=100;
+  moveBullets();
+  if(tv>=1000){tv=0;moveVerbs()}
+  if(tm>=600){tm=0;moveMons()}
+  draw();
+}
+function moveVerbs(){
+  verbs.forEach(v=>{
+    if(Math.random()<.5)return;
+    const o=nbrs(v.x,v.y).filter(([x,y])=>!zone(x,y)&&!verbAt(x,y)&&!(x==p.x&&y==p.y));
+    if(o.length){const [x,y]=o[Math.floor(Math.random()*o.length)];v.x=x;v.y=y}
+  });
+}
+function chase(m){
+  const s0=m.x+","+m.y,tg=p.x+","+p.y;
+  if(s0==tg)return null;
+  const q=[[m.x,m.y]],prev={[s0]:null};
+  while(q.length){
+    const [x,y]=q.shift();
+    if(x+","+y==tg){let c=tg;while(prev[c]!==s0)c=prev[c];return c.split(",").map(Number)}
+    for(const [a,b] of nbrs(x,y)){const k=a+","+b;if(!(k in prev)&&!zone(a,b)){prev[k]=x+","+y;q.push([a,b])}}
+  }
+  return null;
+}
+function moveMons(){
+  mons.forEach(m=>{
+    let n=null;
+    if(Math.random()<.75)n=chase(m);
+    if(!n||(n[0]==m.x&&n[1]==m.y)){
+      const o=nbrs(m.x,m.y).filter(([x,y])=>!zone(x,y));
+      n=o[Math.floor(Math.random()*o.length)];
+    }
+    if(n){m.x=n[0];m.y=n[1]}
+  });
+  checkBullets();checkHit();
+}
+function checkHit(){
+  if(done||Date.now()<safeUntil)return;
+  if(!monAt(p.x,p.y))return;
+  lives--;
+  if(carry){const [x,y]=free();carry.x=x;carry.y=y;verbs.push(carry);carry=null}
+  if(lives<=0){done=true;msg="Game over! Final score: "+score;draw();return}
+  msg="Ouch! A monster got you. Lives left: "+lives+". Bullets refilled.";
+  p={...START};ammo=5;bullets=[];safeUntil=Date.now()+2000;
+  mons.forEach(m=>{const [x,y]=free(9);m.x=x;m.y=y});
+}
+
+function killMon(i){
+  mons.splice(i,1);const [x,y]=free(9);mons.push({x,y});
+  score+=5;msg="Monster destroyed! +5 (a new one appears elsewhere)";
+}
+function checkBullets(){
+  bullets.forEach(b=>{if(b.dead)return;const i=mons.findIndex(m=>m.x==b.x&&m.y==b.y);if(i>=0){b.dead=true;killMon(i)}});
+  bullets=bullets.filter(b=>!b.dead);
+}
+function moveBullets(){
+  for(let s=0;s<2;s++){
+    bullets.forEach(b=>{const nx=b.x+b.dx,ny=b.y+b.dy;if(grid[ny][nx])b.dead=true;else{b.x=nx;b.y=ny}});
+    checkBullets();
+  }
+}
+function fire(){
+  if(done)return;
+  if(!carry){msg="You can only shoot while carrying a word!";draw();return}
+  if(ammo<=0){msg="No bullets left this life!";draw();return}
+  ammo--;bullets.push({x:p.x,y:p.y,dx:face[0],dy:face[1]});
+  msg="Bang! Bullets left: "+ammo;draw();
+}
+function move(dx,dy){
+  if(done)return;
+  face=[dx,dy];
+  const nx=p.x+dx,ny=p.y+dy;
+  if(grid[ny][nx])return;
+  p.x=nx;p.y=ny;
+  const i=verbs.findIndex(v=>v.x==nx&&v.y==ny);
+  if(i>=0){
+    const v=verbs.splice(i,1)[0];
+    if(carry){carry.x=nx;carry.y=ny;verbs.push(carry)}
+    carry=v;msg="Carrying: "+v.w;
+  }
+  const rm=roomAt(nx,ny),z=rm&&rm.t;
+  if(z&&carry){
+    if(carry.t==z){rm.words.push(carry.w);score+=10;left--;msg="Correct! \""+carry.w+"\" +10";carry=null;
+      if(!left){done=true;msg="You win! Score: "+score+", lives left: "+lives}}
+    else{score=Math.max(0,score-5);msg="Wrong corner! \""+carry.w+"\" -5. The word runs away.";const [x,y]=free();carry.x=x;carry.y=y;verbs.push(carry);carry=null}
+  }
+  checkHit();draw();
+}
+
+function ghost(cx,cy,r){
+  ctx.fillStyle="#8e4bd6";ctx.beginPath();
+  ctx.arc(cx,cy-r*.1,r,Math.PI,0);
+  ctx.lineTo(cx+r,cy+r*.9);
+  for(let i=0;i<3;i++){ctx.lineTo(cx+r-(i*2+1)*r/3,cy+r*.5);ctx.lineTo(cx+r-(i+1)*2*r/3,cy+r*.9)}
+  ctx.closePath();ctx.fill();
+  ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(cx-r*.38,cy-r*.15,r*.22,0,7);ctx.arc(cx+r*.38,cy-r*.15,r*.22,0,7);ctx.fill();
+  ctx.fillStyle="#222";ctx.beginPath();ctx.arc(cx-r*.38,cy-r*.1,r*.1,0,7);ctx.arc(cx+r*.38,cy-r*.1,r*.1,0,7);ctx.fill();
+}
+function draw(){
+  const r=cv.getBoundingClientRect(),dpr=window.devicePixelRatio||1,S=Math.floor(r.width*dpr);
+  cv.width=S;cv.height=S;const t=S/N;
+  ctx.fillStyle=css("--floor");ctx.fillRect(0,0,S,S);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++)if(grid[y][x]){ctx.fillStyle=css("--wall");ctx.beginPath();ctx.roundRect(x*t+1,y*t+1,t-2,t-2,t*.2);ctx.fill()}
+  ctx.textAlign="center";ctx.textBaseline="middle";
+  ROOMS.forEach(r=>{
+    ctx.fillStyle=css(r.t=="h"?"--h":"--a");ctx.globalAlpha=.9;ctx.beginPath();ctx.roundRect(r.x*t,r.y*t,3*t,3*t,t*.3);ctx.fill();ctx.globalAlpha=1;
+    ctx.fillStyle="#fff";ctx.font="bold "+t*.3+"px system-ui";
+    ctx.fillText(r.t=="h"?"HELPING":"ACTION",(r.x+1.5)*t,(r.y+.3)*t);ctx.fillText("VERBS",(r.x+1.5)*t,(r.y+.65)*t);
+    ctx.font="600 "+t*.24+"px system-ui";
+    r.words.forEach((w,i)=>{const cx=(r.x+.55+(i%3)*.95)*t,cy=(r.y+1.15+Math.floor(i/3)*.5)*t,pw=.88*t,ph=.38*t;
+      ctx.fillStyle="rgba(255,255,255,.95)";ctx.beginPath();ctx.roundRect(cx-pw/2,cy-ph/2,pw,ph,ph/2);ctx.fill();
+      ctx.fillStyle="#222";ctx.fillText(w,cx,cy+1)})});
+  ctx.font="600 "+t*.34+"px system-ui";
+  verbs.forEach(v=>{const w=Math.max(t*.9,ctx.measureText(v.w).width+t*.25),h=t*.55;
+    ctx.fillStyle=css("--pill");ctx.strokeStyle=css("--fg");ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.roundRect(v.x*t+t/2-w/2,v.y*t+t/2-h/2,w,h,h/2);ctx.fill();ctx.stroke();
+    ctx.fillStyle=css("--fg");ctx.fillText(v.w,v.x*t+t/2,v.y*t+t/2+1)});
+  ctx.fillStyle="#f5c400";bullets.forEach(b=>{ctx.beginPath();ctx.arc(b.x*t+t/2,b.y*t+t/2,t*.13,0,7);ctx.fill()});
+  mons.forEach(m=>ghost(m.x*t+t/2,m.y*t+t/2,t*.4));
+  const cx=p.x*t+t/2,cy=p.y*t+t/2;
+  if(Date.now()>=safeUntil||Math.floor(Date.now()/150)%2){
+    ctx.fillStyle="#e24b6a";ctx.beginPath();ctx.arc(cx,cy,t*.36,0,7);ctx.fill();
+    ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(cx-t*.13,cy-t*.05,t*.1,0,7);ctx.arc(cx+t*.13,cy-t*.05,t*.1,0,7);ctx.fill();
+    ctx.fillStyle="#222";ctx.beginPath();ctx.arc(cx-t*.13+face[0]*t*.05,cy-t*.05+face[1]*t*.05,t*.05,0,7);ctx.arc(cx+t*.13+face[0]*t*.05,cy-t*.05+face[1]*t*.05,t*.05,0,7);ctx.fill();
+  }
+  if(carry){const by=Math.max(t*.2,cy-t*1.3);
+    for(let i=0;i<5;i++){const bx=cx+(i-2)*t*.22;ctx.beginPath();ctx.arc(bx,by,t*.08,0,7);
+      if(i<ammo){ctx.fillStyle="#f5c400";ctx.fill()}else{ctx.strokeStyle="#f5c400";ctx.lineWidth=1.5;ctx.stroke()}}}
+  if(carry){ctx.font="700 "+t*.34+"px system-ui";const w=ctx.measureText(carry.w).width+t*.3;
+    ctx.fillStyle="#222";ctx.beginPath();ctx.roundRect(cx-w/2,cy-t*.95,w,t*.5,t*.25);ctx.fill();
+    ctx.fillStyle="#fff";ctx.fillText(carry.w,cx,cy-t*.7)}
+  $("score").textContent=score;$("lives").textContent="♥".repeat(Math.max(lives,0))||"0";$("left").textContent=left;$("ammo").textContent="●".repeat(ammo)||"0";$("msg").textContent=msg;
+}
+
+const keys={ArrowUp:[0,-1],w:[0,-1],ArrowDown:[0,1],s:[0,1],ArrowLeft:[-1,0],a:[-1,0],ArrowRight:[1,0],d:[1,0]};
+addEventListener("keydown",e=>{if(e.key==" "||e.key=="f"){e.preventDefault();fire();return}const k=keys[e.key];if(k){e.preventDefault();move(...k)}});
+const dirs={up:[0,-1],down:[0,1],left:[-1,0],right:[1,0]};
+document.querySelectorAll(".pad button").forEach(b=>b.addEventListener("click",()=>move(...dirs[b.dataset.d])));
+let sx,sy;
+cv.addEventListener("touchstart",e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY});
+cv.addEventListener("touchend",e=>{const dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;
+  if(Math.max(Math.abs(dx),Math.abs(dy))<20)return;
+  Math.abs(dx)>Math.abs(dy)?move(dx>0?1:-1,0):move(0,dy>0?1:-1)});
+$("again").onclick=start;$("fire").onclick=fire;
+addEventListener("resize",()=>grid&&draw());
+start();
+</script>
+</body>
+</html>
